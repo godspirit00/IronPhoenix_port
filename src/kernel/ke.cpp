@@ -123,6 +123,30 @@ static CRITICAL_SECTION g_int_lock;
 // Current holder of g_dispatch_lock, so an interrupt can freeze it while the ISR runs.
 static volatile DWORD g_dispatch_owner_tid;
 static HANDLE volatile g_dispatch_owner_handle;
+// Set while the dispatch-lock holder is blocked entering g_int_lock (raising IRQL above DISPATCH_LEVEL,
+// e.g. DSound masking the APU interrupt). An interrupt thread that holds g_int_lock and sees this can
+// run the ISR at once: the holder cannot execute Xbox code until the ISR releases g_int_lock, exactly
+// like an interrupt taken just before the raise. (Under Wine the holder almost never won the lock in
+// the interrupt thread's brief release windows, so every such ISR waited 100 ms and then ran truly
+// concurrently - the race that crashed DSound's ISR on the Steam Deck.)
+static volatile DWORD g_int_lock_waiter_tid;
+// Interrupt threads currently waiting for the dispatch-lock holder (see ke_interrupt_safe_point).
+static volatile long g_isr_waiting_for_owner;
+
+// Cooperative interrupt point, called at the start of kernel exports that Xbox code polls in loops
+// (DSound spins on KeQuerySystemTime at DISPATCH_LEVEL until its ISR acknowledges a voice). If an
+// interrupt is waiting for this thread, park on g_int_lock so it can run the ISR: here the thread is
+// between Xbox instructions and holds no host lock. Freezing rarely caught such a loop in Xbox code
+// under Wine, where these calls spend most of their time in Unix-side code.
+static void ke_interrupt_safe_point() {
+    if (!g_isr_waiting_for_owner) return;
+    DWORD tid = GetCurrentThreadId();
+    if (g_dispatch_owner_tid != tid || xthread_current()->Irql > 2) return; // above 2 we hold g_int_lock
+    g_int_lock_waiter_tid = tid;
+    EnterCriticalSection(&g_int_lock);
+    g_int_lock_waiter_tid = 0;
+    LeaveCriticalSection(&g_int_lock);
+}
 static thread_local HANDLE t_self_handle;
 static thread_local uint32_t t_hold_site;
 static thread_local LARGE_INTEGER t_hold_start;
@@ -141,7 +165,13 @@ uint8_t ke_raise_irql(uint8_t irql) {
         t_hold_site = (uint32_t)(uintptr_t)__builtin_return_address(0);
         QueryPerformanceCounter(&t_hold_start);
     }
-    if (old <= 2 && irql > 2) EnterCriticalSection(&g_int_lock);
+    if (old <= 2 && irql > 2 && !TryEnterCriticalSection(&g_int_lock)) {
+        DWORD tid = GetCurrentThreadId();
+        bool owner = g_dispatch_owner_tid == tid;
+        if (owner) g_int_lock_waiter_tid = tid; // published before blocking; cleared once we hold the lock
+        EnterCriticalSection(&g_int_lock);
+        if (owner) g_int_lock_waiter_tid = 0;
+    }
     b->Irql = irql;
     return old;
 }
@@ -171,8 +201,10 @@ void ke_lower_irql(uint8_t irql) {
 // frozen until the ISR returns (DSound relies on this - its ISR and DPC-level code share voice
 // tables without locks). Suspend the dispatch-lock holder while it is executing Xbox code; if it
 // is inside host code (kernel call, MMIO emulation - may hold host locks the ISR needs), retry.
-volatile long g_isr_count, g_isr_frozen, g_isr_gaveup, g_isr_tries;
+volatile long g_isr_count, g_isr_frozen, g_isr_gaveup, g_isr_tries, g_isr_parked;
 volatile long long g_isr_freeze_ticks;
+static uint32_t g_freeze_fail_eip[8], g_freeze_fail_xret[8], g_freeze_fail_host[8][4];
+static unsigned g_freeze_fail_n;
 // One attempt: suspend the dispatch-lock holder; keep it frozen only if it is executing Xbox code
 // (in host code it may hold host locks the ISR needs). Caller holds g_int_lock.
 static HANDLE try_freeze_dispatch_owner() {
@@ -188,8 +220,56 @@ static HANDLE try_freeze_dispatch_owner() {
         return h;
     }
     InterlockedIncrement(&g_isr_tries);
+    // where the holder was instead (logged when the ISR gives up; caller holds g_int_lock)
+    {
+        uint32_t xret = 0;
+        if (ok) {
+            const uint32_t *sp = (const uint32_t *)(uintptr_t)c.Esp;
+            MEMORY_BASIC_INFORMATION mbi;
+            if (VirtualQuery(sp, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+                uintptr_t end = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+                int nh = 0;
+                for (int k = 0; k < 256 && (uintptr_t)(sp + k + 1) <= end; k++) {
+                    if (sp[k] >= XBOX_CODE_BEGIN && sp[k] < XBOX_CODE_END) { xret = sp[k]; break; }
+                    // runtime code (after the reserved Xbox range): first few host return addresses
+                    if (sp[k] >= XBOX_CODE_END && sp[k] < 0x800000 && nh < 4) g_freeze_fail_host[g_freeze_fail_n % 8][nh++] = sp[k];
+                }
+                for (; nh < 4; nh++) g_freeze_fail_host[g_freeze_fail_n % 8][nh] = 0;
+            }
+        }
+        unsigned slot = g_freeze_fail_n++ % 8;
+        g_freeze_fail_eip[slot] = ok ? c.Eip : 0xFFFFFFFFu;
+        g_freeze_fail_xret[slot] = xret;
+    }
     ResumeThread(h);
     return nullptr;
+}
+
+// Log the last failed freeze points (holder EIP + nearest Xbox return address on its stack).
+static void log_freeze_failures(uint32_t irq) {
+    static volatile long logged;
+    if (InterlockedIncrement(&logged) > 60) return;
+    char buf[1024];
+    int n = 0;
+    unsigned cnt = g_freeze_fail_n < 4 ? g_freeze_fail_n : 4;
+    for (unsigned k = 0; k < cnt && n < (int)sizeof buf - 64; k++) {
+        unsigned slot = (g_freeze_fail_n - 1 - k) % 8;
+        uint32_t eip = g_freeze_fail_eip[slot];
+        char mod[MAX_PATH] = "";
+        HMODULE hm = nullptr;
+        uint32_t off = eip;
+        if (eip != 0xFFFFFFFFu &&
+            GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)eip, &hm) &&
+            hm != GetModuleHandleA(nullptr)) {
+            GetModuleFileNameA(hm, mod, sizeof mod);
+            off = eip - (uint32_t)(uintptr_t)hm;
+        }
+        const char *base = strrchr(mod, '\\');
+        const uint32_t *hs = g_freeze_fail_host[slot];
+        n += snprintf(buf + n, sizeof buf - n, " %s%s%08x[%x,%x,%x,%x]<-%08x", base ? base + 1 : mod, *mod ? "+" : "", off,
+                      hs[0], hs[1], hs[2], hs[3], g_freeze_fail_xret[slot]);
+    }
+    logf("interrupt %u: holder tid %lu freeze failed at (eip<-xbox ret):%s", irq, g_dispatch_owner_tid, buf);
 }
 
 // GPU (irq 3) interrupt cost: time waiting for the dispatch lock, and ISR + inline DPC time
@@ -201,10 +281,10 @@ extern "C" void ke_isr_stats(char *buf, int n) {
     LONG gc = InterlockedExchange(&g_gpu_irq_count, 0);
     double lk = InterlockedExchange64(&g_gpu_irq_lock_ticks, 0) * 1000.0 / f.QuadPart;
     double rn = InterlockedExchange64(&g_gpu_irq_run_ticks, 0) * 1000.0 / f.QuadPart;
-    snprintf(buf, n, "isr %ld frozen %ld retries %ld gaveup %ld freeze-time %.1f ms | gpu irq %ld: lock wait avg %.3f ms, isr+dpc avg %.3f ms",
-             g_isr_count, g_isr_frozen, g_isr_tries, g_isr_gaveup, g_isr_freeze_ticks * 1000.0 / f.QuadPart, gc, gc ? lk / gc : 0.0,
+    snprintf(buf, n, "isr %ld frozen %ld parked %ld retries %ld gaveup %ld freeze-time %.1f ms | gpu irq %ld: lock wait avg %.3f ms, isr+dpc avg %.3f ms",
+             g_isr_count, g_isr_frozen, g_isr_parked, g_isr_tries, g_isr_gaveup, g_isr_freeze_ticks * 1000.0 / f.QuadPart, gc, gc ? lk / gc : 0.0,
              gc ? rn / gc : 0.0);
-    g_isr_count = g_isr_frozen = g_isr_tries = g_isr_gaveup = 0;
+    g_isr_count = g_isr_frozen = g_isr_parked = g_isr_tries = g_isr_gaveup = 0;
     g_isr_freeze_ticks = 0;
 }
 
@@ -258,6 +338,7 @@ uint32_t timeout_to_ms(const int64_t *timeout) {
 }
 
 KEXPORT void xk_KeQuerySystemTime(int64_t *CurrentTime) {
+    ke_interrupt_safe_point();
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     *CurrentTime = ((int64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
@@ -265,6 +346,7 @@ KEXPORT void xk_KeQuerySystemTime(int64_t *CurrentTime) {
 
 extern uint64_t xbox_tsc();
 KEXPORT uint64_t xk_KeQueryPerformanceCounter() {
+    ke_interrupt_safe_point();
     // Xbox ACPI timer runs at 3.375 MHz
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
@@ -329,6 +411,7 @@ KEXPORT uint32_t xk_KeDelayExecutionThread(uint32_t WaitMode, uint32_t Alertable
 }
 
 KEXPORT void xk_KeStallExecutionProcessor(uint32_t MicroSeconds) {
+    ke_interrupt_safe_point();
     LARGE_INTEGER s, n;
     QueryPerformanceCounter(&s);
     int64_t ticks = (int64_t)MicroSeconds * g_qpf.QuadPart / 1000000;
@@ -836,11 +919,17 @@ static bool ke_fire_interrupt_ex(uint32_t irq, bool inline_dpcs) {
         // lock is dropped between attempts so a holder that needs it can progress. Running
         // concurrently is only the last resort after 100 ms.
         InterlockedIncrement(&g_isr_count);
+        InterlockedIncrement(&g_isr_waiting_for_owner);
         LARGE_INTEGER f, now;
         QueryPerformanceFrequency(&f);
         for (int n = 0;; n++) {
             if (TryEnterCriticalSection(&g_dispatch_lock)) {
                 got_dispatch = true;
+                break;
+            }
+            // holder blocked entering g_int_lock (which we hold): it is stopped at a safe point
+            if (g_int_lock_waiter_tid && g_int_lock_waiter_tid == g_dispatch_owner_tid) {
+                InterlockedIncrement(&g_isr_parked);
                 break;
             }
             if ((frozen = try_freeze_dispatch_owner())) break;
@@ -851,6 +940,7 @@ static bool ke_fire_interrupt_ex(uint32_t irq, bool inline_dpcs) {
                 if (InterlockedIncrement(&logged) <= 20)
                     logf("interrupt %u: dispatch-lock holder tid %lu not freezable for 100 ms - ISR runs concurrently", irq,
                          g_dispatch_owner_tid);
+                log_freeze_failures(irq);
                 break;
             }
             LeaveCriticalSection(&g_int_lock);
@@ -858,6 +948,7 @@ static bool ke_fire_interrupt_ex(uint32_t irq, bool inline_dpcs) {
             else Sleep(0);
             EnterCriticalSection(&g_int_lock);
         }
+        InterlockedDecrement(&g_isr_waiting_for_owner);
         LARGE_INTEGER t1;
         QueryPerformanceCounter(&t1);
         InterlockedAdd64((volatile LONG64 *)&g_isr_freeze_ticks, t1.QuadPart - t_locked.QuadPart);
