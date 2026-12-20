@@ -1,5 +1,12 @@
 # Performance work checkpoint — 2026-11-14
 
+> **Superseded (2026-11-21):** the numbers below are from the first optimization pass. Current
+> results (59-60 fps in all 14 arenas on the RTX 2070) and the kill-switch list are in
+> [RENDERER_INVESTIGATION.md](RENDERER_INVESTIGATION.md#driver-thread-findings-2026-11-21). The
+> tools described here (`perf_run.py`, `perf_report.py`, `--input-only`) are still current;
+> `tools/perf_maps.py` runs the whole 14-arena matrix (`--mode off`: HLE buffer bridge off, the other
+> bridges on).
+
 ## Repository audit
 
 The second pass (after user retesting) is tracked in

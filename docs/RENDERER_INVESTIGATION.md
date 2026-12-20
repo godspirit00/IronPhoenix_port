@@ -370,6 +370,7 @@ address on the stack, often a stale return address). Use the GL call profiler in
 | Vertex constants: per-row generations from `vsh_constants_dirty`, changed span uploaded | `XB_NO_FAST_UNIFORMS=1` |
 | Occlusion reports default to `late`: exact values written when the GPU has them; the renderer never blocks in `glGetQueryObjectuiv` | `XB_OCCLUSION=exact` |
 | Kick epoch starts when the pusher observes a new PUT (not on every CPU PUT write) | `XB_EPOCH_ON_PUT_WRITE=1` |
+| Bulk handlers: `SET_TRANSFORM_PROGRAM`, `SET_TRANSFORM_CONSTANT` and `ARRAY_ELEMENT16` process a whole run of pushbuffer words in one loop; the cached uniform path no longer zeroes the 3 KB `c[]` block per draw | `XB_NO_BULK_METHODS=1` |
 
 Validation: texture-state verifier (`--texture-state-verify`) 0 mismatches over ~200k checks;
 screenshots of Warship match earlier runs (lighting, skinning, HUD, effects).
@@ -400,14 +401,18 @@ removes the blocking read itself. Castle overview: exact 45-48 fps, late 50-53.
 
 Updated results with late occlusion: Castle overview 51-55 fps, Warship 59-60. First 14-arena
 matrix (before late default): all arenas mean 59-60; the only low samples were single readings
-at run end (teardown) or map load.
+at run end (teardown) or map load. With the bulk handlers: Castle overview 53-56 fps; second
+14-arena matrix (late occlusion default): all arenas 59-60.
 
 ### Next
 
-* Decode cost (pfifo/pgraph method dispatch): per-word handler overhead; bulk handlers for
-  SET_TRANSFORM_PROGRAM / SET_TRANSFORM_CONSTANT / ARRAY_ELEMENT16.
-* `GetWriteWatch` per vertex range per kick epoch (~12% on Warship): the epoch now starts when
-  the pusher observes a new PUT (several PUT writes collapse), `XB_EPOCH_ON_PUT_WRITE=1` = old.
-* Blocking occlusion reads (`glGetQueryObjectuiv`, ~7%).
+Done since this list was written: bulk method handlers, kick epoch on observed PUT, and
+non-blocking (`late`) occlusion reads, all above.
+
+* Castle Entrance pre-spawn overview (~4,500 draws/frame) is the remaining sub-60 scene on the
+  RTX 2070; in the last breakdown its per-draw cost was mostly decode, vertex attributes and
+  surface update.
+* `GetWriteWatch` per vertex range per kick epoch is still a measurable share on Warship
+  (a write-watch epoch pre-scan was tried and reverted: no gain).
 * Other machines: AMD (Deck/Windows) and Intel drivers are not threaded like NVIDIA's, but the
   call-count reductions apply to all; needs user logs.

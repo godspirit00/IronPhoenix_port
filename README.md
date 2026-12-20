@@ -37,43 +37,6 @@ The first launch compiles and caches GPU shaders (`shaders\`), so the boot logos
 
 ## Command-line options
 
-The source checkout also contains an opt-in high-level `DrawVerticesUP` bridge:
-launch `run-hle-up.cmd` to try it on OpenGL. This is an experimental hybrid
-frontend, with state and resource handling still using the existing path.
-See [prototype coverage and validation](docs/HLE_D3D8_PROGRESS.md).
-
-`run-hle.cmd` additionally enables the indexed-draw bridge, covering the direct
-indexed API used heavily in Buddha Cave. Both bridges are experimental and still
-share the existing state/resource frontend. See
-[indexed coverage and measurements](docs/HLE_INDEXED_PROGRESS.md).
-
-`run-hle-resources.cmd` additionally tests resource identity tracking and native
-vertex-input state preparation. It has not demonstrated a speedup; the existing
-HLE launchers keep this mode off. See [resource-state progress](docs/HLE_RESOURCE_PROGRESS.md).
-
-`run-hle-buffers.cmd` adds experimental OpenGL-owned vertex-range buffers and
-per-draw content checks. It has passed a full Buddha Cave GPU-readback run but
-does not establish a speedup or firm 60 fps. Existing HLE launchers keep buffers
-off. See [buffer ownership progress](docs/HLE_BUFFER_PROGRESS.md).
-
-The latest buffer build fixes severe cache thrashing reported on Yama Hall and
-Summoning Altar. All 14 available arena scenes have now been exercised, including
-an 11-map continuous session. Firm 60 remains unfinished; see the exact coverage,
-remaining dips, and reusable regression tools in
-[multi-map progress](docs/MULTIMAP_PROGRESS.md).
-
-OpenGL now caches texture-stage bindings and anisotropy in ordinary play and
-the HLE launchers. All-map driver-state checks pass; the ordinary Castle test
-held 59--60 fps with fewer driver calls. Set `XB_NO_FAST_TEXTURE_STATE=1` to
-restore the previous binding/anisotropy calls for comparison. Broad firm-60
-performance remains unfinished. See [texture-state progress](docs/TEXTURE_STATE_PROGRESS.md).
-
-Experimental Vulkan builds support `--renderer vulkan` (OpenGL remains available
-with `--renderer opengl`). In this source checkout, `run-vulkan.cmd` launches the
-Vulkan build with the extracted game at 3x scale and 60 Hz. See
-[Vulkan integration status](docs/VULKAN_PROGRESS.md) for build instructions,
-measurements, device requirements and remaining feature gaps.
-
 | Option | Description |
 |---|---|
 | `--game DIR` | Game files directory (default: `game` next to the exe) |
@@ -82,18 +45,43 @@ measurements, device requirements and remaining feature gaps.
 | `--aspect 16:9\|4:3` | Output aspect ratio (default 16:9) |
 | `--stretch-ui` | In widescreen, keep the original stretched 2D UI |
 | `--fullscreen` | Start in fullscreen (toggle with Alt+Enter or F11) |
+| `--renderer opengl\|vulkan` | Renderer (default OpenGL; Vulkan only in builds made with `VULKAN=1`, see below) |
+| `--mouse-sensitivity X` | Mouse-look speed (default 1, range 0.05 to 10) |
+| `--no-mouse-capture` | Never capture the mouse pointer |
 | `--hz N` | Emulated vblank rate (default 60; e.g. 120 for higher fps) |
 | `--novsync` | Disable vsync pacing |
 | `-vk`, `-vf` | Verbose kernel / file-access logging |
 
-Developer options (`--trace`, `--profile`, `--input`, `--audio-dump`, `--shot-every`, `--dump-after`,
-`XB_*` environment variables) are documented in [PROGRESS.md](PROGRESS.md).
+Developer options (`--trace`, `--profile`, `--input`, `--input-only`, `--audio-dump`, `--shot-every`,
+`--dump-after`, `XB_*` environment variables) are documented in [PROGRESS.md](PROGRESS.md).
 
-Performance testing and current optimization status are recorded in
-[docs/PERFORMANCE_STATUS.md](docs/PERFORMANCE_STATUS.md), including repeatable
-benchmark commands and switches for comparing the original rendering paths.
+## Performance status
 
-Environment variables that can help on slower machines (Steam Deck):
+On the RTX 2070 development machine (OpenGL, scale 3, 2026-11-21), Night Demon Warship's heavy deck
+phase holds 59-60 fps with ordinary settings (was 26-34), and two full 14-arena matrices held 59-60
+in every arena.
+The remaining weak spot is the Castle Entrance pre-spawn overview (~4,500 draws per frame, 53-56 fps).
+Most renderer optimizations have an environment-variable kill switch for comparison; see
+[docs/RENDERER_INVESTIGATION.md](docs/RENDERER_INVESTIGATION.md#driver-thread-findings-2026-11-21)
+and [docs/PERFORMANCE_STATUS.md](docs/PERFORMANCE_STATUS.md) for benchmark commands.
+GTX 1060, Steam Deck and Intel results for this build are still to be collected.
+
+Experimental options in the source checkout (ordinary play doesn't need them):
+
+- **Vulkan** (`--renderer vulkan` in a build made with `VULKAN=1`; the nightly zip is OpenGL-only):
+  renders correctly but is slower than OpenGL (~30 fps in Warship) and has no texture replacement yet.
+  See [docs/VULKAN_PROGRESS.md](docs/VULKAN_PROGRESS.md).
+- **High-level D3D8 bridges** (`run-hle-up.cmd`, `run-hle.cmd`, `run-hle-resources.cmd`,
+  `run-hle-buffers.cmd`): partial replacements of the game's draw/vertex/resource paths, all off by
+  default and with no established speedup. See [HLE D3D8](docs/HLE_D3D8_PROGRESS.md),
+  [indexed](docs/HLE_INDEXED_PROGRESS.md), [resources](docs/HLE_RESOURCE_PROGRESS.md),
+  [buffers](docs/HLE_BUFFER_PROGRESS.md) and [multi-map regression tests](docs/MULTIMAP_PROGRESS.md).
+- Texture-state caching is on by default; `XB_NO_FAST_TEXTURE_STATE=1` restores the previous calls
+  ([details](docs/TEXTURE_STATE_PROGRESS.md)).
+
+## Environment variables
+
+Variables that can help on slower machines (Steam Deck):
 
 | Variable | Effect |
 |---|---|
@@ -169,7 +157,7 @@ Textures are identified by a hash of their data. To replace one:
 3. Run normally (without `XB_TEX_DUMP`). The log reports `texture replacement: N file(s)`.
 
 Replacements may have any size up to 8× the original and any aspect ratio. They are rescaled to fit
-the original texture slot.
+the original texture slot. Texture replacement works with the OpenGL renderer only.
 
 ### 16:9 menu background
 
