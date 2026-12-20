@@ -16,6 +16,8 @@ void debug_init(int dump_after_seconds);
 void debug_add_tracepoints(const char *list);
 void debug_start_profiler(int start_s, int secs);
 void debug_dump_threads(const char *why);
+void debug_ring_install();
+void debug_ring_dump(int n);
 void ke_isr_crash_info(char *buf, int n);
 void audio_set_dump(const char *path);
 extern "C" void nv2a_set_refresh_rate(int hz);
@@ -69,6 +71,7 @@ static LONG CALLBACK crash_handler(EXCEPTION_POINTERS *ep) {
             ke_isr_crash_info(info, sizeof info);
             logf("  %s", info);
             debug_dump_threads("crash");
+            debug_ring_dump(700);
         }
     }
     log_flush(); // the process may die right after this handler
@@ -183,6 +186,7 @@ int main(int argc, char **argv) {
     patch_fs_accesses();
     patch_timing();
     hle_install();
+    debug_ring_install();
     if (getenv("XB_MMIO_BENCH")) { // debug: cost of one trapped MMIO access (NV_PMC_BOOT_0 read)
         LARGE_INTEGER t0, t1, f;
         QueryPerformanceFrequency(&f);

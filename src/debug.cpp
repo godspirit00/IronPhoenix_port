@@ -89,6 +89,7 @@ static const char *symbolize(uint32_t a, char *buf, size_t n) {
     return nullptr;
 }
 
+void debug_ring_dump(int n);
 void debug_dump_threads(const char *why) {
     std::vector<std::pair<HANDLE, DWORD>> threads;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -158,6 +159,7 @@ static DWORD WINAPI debug_watch_thread(void *arg) {
     for (;;) {
         if (!dumped_after && GetTickCount() - start >= after * 1000) {
             debug_dump_threads("--dump-after");
+            debug_ring_dump(8192);
             dumped_after = true;
         }
         if (GetAsyncKeyState(VK_F12) & 1) debug_dump_threads("F12");
@@ -380,6 +382,114 @@ void debug_add_tracepoints(const char *list) {
         }
         while (*p == ',' || *p == ' ') p++;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Event ring (XB_RING=1): per-event records from hot paths (APU front end, DSound voice slots,
+// ISR delivery), too frequent to log; the crash handler dumps the newest entries.
+struct RingEv {
+    uint32_t us;
+    uint16_t tid;
+    char kind;
+    uint8_t pad;
+    uint32_t a, b;
+};
+static RingEv g_ring[8192];
+static volatile long g_ring_n;
+static bool g_ring_on = getenv("XB_RING") != nullptr;
+static LARGE_INTEGER g_ring_t0, g_ring_f;
+extern "C" void dbg_ring(char kind, uint32_t a, uint32_t b) {
+    if (!g_ring_on) return;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    long i = InterlockedIncrement(&g_ring_n) - 1;
+    RingEv &e = g_ring[i & 8191];
+    e.us = (uint32_t)((now.QuadPart - g_ring_t0.QuadPart) * 1000000 / g_ring_f.QuadPart);
+    e.tid = (uint16_t)GetCurrentThreadId();
+    e.kind = kind;
+    e.a = a;
+    e.b = b;
+}
+void debug_ring_dump(int n) {
+    if (!g_ring_on) return;
+    long end = g_ring_n, start = end - n < 0 ? 0 : end - n;
+    if (end - start > 8192) start = end - 8192;
+    logf("==== event ring: %ld..%ld (us tid kind a b) ====", start, end);
+    for (long i = start; i < end; i++) {
+        const RingEv &e = g_ring[i & 8191];
+        logf("R %10u %5u %c %08x %08x", e.us, e.tid, e.kind, e.a, e.b);
+    }
+}
+// DSound voice-slot detours: stub = pushfd; pushad; push esp; push id; call ring_hook; add esp,8;
+// popad; popfd; <original prologue>; jmp back. r: pushad block (edi..eax), r[8] eflags, r[9] return
+// address, r[10] first stack argument.
+static uint16_t ring_rd16(uint32_t a) { return a > 0x10000 && a < 0xF0000000u ? *(uint16_t *)(uintptr_t)a : 0xEEEE; }
+static uint8_t ring_rd8(uint32_t a) { return a > 0x10000 && a < 0xF0000000u ? *(uint8_t *)(uintptr_t)a : 0xEE; }
+extern "C" void __cdecl ring_hook(int id, uint32_t *r) {
+    uint32_t ecx = r[6], arg = r[10];
+    switch (id) {
+    case 0: // CMcpxAPU slot free(voice): voice's first two hw voice handles, count
+        dbg_ring('S', arg, ring_rd16(arg + 0xc) | (uint32_t)ring_rd16(arg + 0xe) << 16);
+        break;
+    case 1: // stop timeout (0.5 s) force-stop(this = voice)
+        dbg_ring('T', ecx, ring_rd16(ecx + 0xc) | (uint32_t)ring_rd8(ecx + 0x64) << 16);
+        break;
+    case 2: { // ISR idle-voice notify(idx): slot pointer and busy count
+        uint32_t slot = arg < 0x100 ? *(uint32_t *)(uintptr_t)(ecx + 0x88 + arg * 4) : 0xEEEEEEEE;
+        dbg_ring(*(uint32_t *)(uintptr_t)(ecx + 0x84) ? 'n' : 'N', arg, slot);
+        break;
+    }
+    case 3: // stop completion(this = voice, from ISR 1 / timeout 0)
+        dbg_ring('C', ecx, ring_rd16(ecx + 0xc) | arg << 16);
+        break;
+    case 4: // slot alloc(voice) entry
+        dbg_ring('A', arg, ring_rd8(arg + 0x64));
+        break;
+    }
+}
+static void ring_detour(uint32_t addr, int len, int id, const uint8_t *expect) {
+    if (memcmp((void *)(uintptr_t)addr, expect, len)) {
+        logf("ring: detour %d at %08x skipped (unexpected bytes)", id, addr);
+        return;
+    }
+    uint8_t *stub = (uint8_t *)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    uint8_t *p = stub;
+    *p++ = 0x9C;
+    *p++ = 0x60;
+    *p++ = 0x54;
+    *p++ = 0x6A;
+    *p++ = (uint8_t)id;
+    *p++ = 0xE8;
+    *(int32_t *)p = (int32_t)((uint8_t *)(void *)ring_hook - (p + 4));
+    p += 4;
+    *p++ = 0x83, *p++ = 0xC4, *p++ = 0x08;
+    *p++ = 0x61;
+    *p++ = 0x9D;
+    memcpy(p, (void *)(uintptr_t)addr, len);
+    p += len;
+    *p++ = 0xE9;
+    *(int32_t *)p = (int32_t)((addr + len) - (uint32_t)(uintptr_t)(p + 4));
+    DWORD old;
+    VirtualProtect((void *)(uintptr_t)addr, len, PAGE_EXECUTE_READWRITE, &old);
+    uint8_t *t = (uint8_t *)(uintptr_t)addr;
+    t[0] = 0xE9;
+    *(int32_t *)(t + 1) = (int32_t)((uint32_t)(uintptr_t)stub - (addr + 5));
+    for (int i = 5; i < len; i++) t[i] = 0x90;
+    VirtualProtect((void *)(uintptr_t)addr, len, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), (void *)(uintptr_t)addr, len);
+}
+void debug_ring_install() {
+    if (!g_ring_on) return;
+    QueryPerformanceFrequency(&g_ring_f);
+    QueryPerformanceCounter(&g_ring_t0);
+    static const uint8_t pro5[] = {0x55, 0x8b, 0xec, 0x51, 0x51};
+    static const uint8_t notify[] = {0x8b, 0x44, 0x24, 0x04, 0x3d, 0x00, 0x01, 0x00, 0x00};
+    static const uint8_t compl6[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x1c};
+    ring_detour(0x260f03, 5, 0, pro5);
+    ring_detour(0x26370d, 5, 1, pro5);
+    ring_detour(0x2610e6, 9, 2, notify);
+    ring_detour(0x263531, 6, 3, compl6);
+    logf("event ring on (XB_RING): DSound voice-slot detours installed");
 }
 
 // ---------------------------------------------------------------------------

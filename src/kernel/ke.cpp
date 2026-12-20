@@ -133,6 +133,7 @@ static volatile DWORD g_int_lock_waiter_tid;
 // Interrupt threads currently waiting for the dispatch-lock holder (see ke_interrupt_safe_point).
 static volatile long g_isr_waiting_for_owner;
 static volatile DWORD g_isr_last_irq, g_isr_last_mode, g_isr_last_owner, g_isr_last_tid;
+extern "C" void dbg_ring(char kind, uint32_t a, uint32_t b);
 // Crash diagnostics: the ISR running now (if any) and how it was admitted.
 void ke_isr_crash_info(char *buf, int n) {
     static const char *modes[] = {"dispatch lock taken", "holder frozen", "holder parked on int lock", "GAVE UP (concurrent)",
@@ -969,9 +970,11 @@ static bool ke_fire_interrupt_ex(uint32_t irq, bool inline_dpcs) {
     g_isr_last_mode = old >= 2 ? 4 : got_dispatch ? 0 : frozen ? 1 : parked ? 2 : 3;
     g_isr_last_owner = g_dispatch_owner_tid;
     g_isr_last_tid = GetCurrentThreadId();
+    dbg_ring('Q', irq, g_isr_last_mode | g_isr_last_owner << 8);
     b->Irql = (uint8_t)i->Irql;
     ((Isr_t)xptr<void>(i->ServiceRoutine))(xaddr(i), i->ServiceContext);
     g_isr_last_tid = 0;
+    dbg_ring('q', irq, 0);
     b->Irql = old;
     if (frozen) ResumeThread(frozen);
     if (old <= 2) LeaveCriticalSection(&g_int_lock);

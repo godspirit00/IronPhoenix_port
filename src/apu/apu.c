@@ -31,7 +31,16 @@ MCPXAPUState *g_state; // Used via debug handlers
 
 static void update_irq(MCPXAPUState *d)
 {
-    if (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
+    /* FETINTSTS is raised once when the front end traps (fe_method), not re-derived here from
+     * FECTL. Re-deriving it made it a level: DSound's ISR acknowledges ISTS while the FE is still
+     * trapped, so the ack re-set the bit; after the ISR released the FE the interrupt fired again
+     * and re-read the stale FEDECMETH/FEDECPARAM, notifying the same idle voice twice. A duplicate
+     * delivered after DSound had freed the voice slot dereferenced NULL (0x261118 - the Steam Deck
+     * crash). (The old test also took HALTED, which DSound writes while releasing, for TRAPPED.)
+     * XB_APU_LEVEL_TRAP=1 restores the old behaviour for comparison. */
+    static int level_trap = -1;
+    if (level_trap < 0) level_trap = getenv("XB_APU_LEVEL_TRAP") ? 1 : 0;
+    if (level_trap && (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE_TRAPPED)) {
         qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_FETINTSTS);
     }
     if ((d->regs[NV_PAPU_IEN] & NV_PAPU_ISTS_GINTSTS) &&
@@ -435,7 +444,17 @@ static void apu_host_mmio_write(void *opaque, uint32_t addr, uint32_t val, unsig
     apu_host_mmio_write_impl(opaque, addr, val, size);
     apu_mmio_account(t0, addr);
 }
+extern void dbg_ring(char kind, uint32_t a, uint32_t b);
+static uint32_t apu_host_mmio_read_impl2(void *opaque, uint32_t addr, unsigned size);
 static uint32_t apu_host_mmio_read_impl(void *opaque, uint32_t addr, unsigned size)
+{
+    uint32_t v = apu_host_mmio_read_impl2(opaque, addr, size);
+    /* XB_RING: front-end trap state as the ISR sees it */
+    if (addr == NV_PAPU_FECTL || addr == NV_PAPU_FEDECMETH || addr == NV_PAPU_FEDECPARAM || addr == NV_PAPU_ISTS)
+        dbg_ring('r', addr, v);
+    return v;
+}
+static uint32_t apu_host_mmio_read_impl2(void *opaque, uint32_t addr, unsigned size)
 {
     MCPXAPUState *d = opaque;
     if (addr >= 0x20000 && addr < 0x30000) return vp_ops.read(d, addr - 0x20000, size);
@@ -447,6 +466,8 @@ static uint32_t apu_host_mmio_read_impl(void *opaque, uint32_t addr, unsigned si
 static void apu_host_mmio_write_impl(void *opaque, uint32_t addr, uint32_t val, unsigned size)
 {
     MCPXAPUState *d = opaque;
+    if (addr >= 0x20000 && addr < 0x30000) dbg_ring('P', addr - 0x20000, val); /* XB_RING: PIO method */
+    else if (addr == NV_PAPU_FECTL || addr == NV_PAPU_ISTS || addr == NV_PAPU_FETFORCE1) dbg_ring('w', addr, val);
     if (addr >= 0x20000 && addr < 0x30000) { vp_ops.write(d, addr - 0x20000, val, size); return; }
     if (addr >= 0x30000 && addr < 0x40000) { gp_ops.write(d, addr - 0x30000, val, size); return; }
     if (addr >= 0x50000 && addr < 0x60000) { ep_ops.write(d, addr - 0x50000, val, size); return; }
