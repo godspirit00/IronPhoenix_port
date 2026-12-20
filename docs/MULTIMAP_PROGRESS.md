@@ -1,5 +1,9 @@
 # Multi-map regression checkpoint (2026-11-15)
 
+> **Later status (2026-11-21):** with the driver-thread fixes in
+> [RENDERER_INVESTIGATION.md](RENDERER_INVESTIGATION.md#driver-thread-findings-2026-11-21), two 14-arena
+> matrices (`perf_maps.py --mode off`) held 59-60 fps in every arena on the RTX 2070. The firm-60 statements below describe this checkpoint.
+
 Previous runtime validation covered Buddha's Cave only. The user's 1 fps report
 on Yama Hall and Summoning Altar exposed inadequate map and transition coverage.
 The broader high-FPS goal applies to all maps; one-map validation is insufficient.

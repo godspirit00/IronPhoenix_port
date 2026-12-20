@@ -1,7 +1,11 @@
 # Iron Phoenix native PC port — progress log
 
 ## Goal
-Firm-60 progress (2026-11-21, branch fastpath; details and numbers in
+Run Iron Phoenix (Xbox, XDK 5849, internal name "XBlade", title id 0x53410003) as a native
+Windows game with modern rendering (high res / widescreen / high fps).
+
+## Current status (2026-11-21)
+Firm-60 progress (the `fastpath` work, now on `main`; details and numbers in
 [docs/RENDERER_INVESTIGATION.md](docs/RENDERER_INVESTIGATION.md#driver-thread-findings-2026-11-21)):
 the OpenGL renderer thread was waiting on NVIDIA's threaded-driver worker; any call needing a
 reply (glGenQueries, glMultiDrawArrays, glFinish, glFenceSync, query reads) absorbed the backlog,
@@ -17,6 +21,10 @@ Steam Deck fixes branch merged (SteamOS crash/hang, ISR, audio). Each change has
 (see the doc). Vulkan unchanged (~30 fps on Warship). Tried and reverted: unlocking pfifo during
 report reads, write-watch epoch pre-scan (no gain). GTX 1060 / Deck / Intel untested - next step
 is a build for the user to run there (`XB_GL_CALL_PROFILE=1` logs help attribute driver cost).
+Open: Castle Entrance pre-spawn overview (53-56 fps, ~4,500 draws/frame); Vulkan per-submit waits;
+results on the other target machines.
+
+## Checkpoint history (newest first)
 
 Firm-60 diagnosis (2026-11-21): the busiest OpenGL scenes saturate the serial
 graphics worker. Night Demon Warship's heavy frames took about 30 ms with
@@ -96,9 +104,6 @@ builds and runs a full scripted match on RTX 2070. Reproduction, measurements,
 remaining feature gaps and next steps are in [docs/VULKAN_PROGRESS.md](docs/VULKAN_PROGRESS.md).
 The 60 fps performance goal remains unmet; retain the OpenGL fallback.
 
-Run Iron Phoenix (Xbox, XDK 5849, internal name "XBlade", title id 0x53410003) as a native
-Windows game with modern rendering (high res / widescreen / high fps).
-
 ## Architecture (decided 2026-10-11)
 Xbox code is 32-bit x86 -> it runs natively, no CPU emulation.
 - `build/ironphoenix.exe` = 32-bit exe, image base 0x10000. `src/reserve.S` + section merging
@@ -147,7 +152,8 @@ Audio (later): DSound pokes APU MMIO 0xFE820000 directly -> HLE DSound (or LLE v
   on every push to main). Generated files (symbols.gen.h, ktable.gen.cpp, fs_sites.gen.inc) are committed
   because CI has no game XBE.
 - Run: `cd build && ./ironphoenix.exe --game ../extracted --save ./save [--scale N] [--aspect 16:9|4:3]
-  [--stretch-ui] [--hz N] [--fullscreen] [--novsync] [-vk] [-vf]`
+  [--stretch-ui] [--hz N] [--fullscreen] [--novsync] [--renderer opengl|vulkan] [--mouse-sensitivity X]
+  [--no-mouse-capture] [-vk] [-vf]`
   (-vk kernel log, -vf file log) -> build/ironphoenix.log
 - Python: capstone installed (pip --user -i https://pypi.org/simple)
 - NOTE: bash heredocs in this environment eat backslashes; write C files with the Write tool.
@@ -440,7 +446,8 @@ NOTE: python open() defaults to GBK here - always pass encoding='utf-8'.
       * SteamOS perf (Deck, DSP off, scale 1): median 27 fps, GPU thread ~75% busy (PUSHER ~1.5 s / 2 s), write-watch
         sync 120-235 ms / 2 s (Wine emulates write watches), APU utilization 0.2-0.3 with the DSP off.
 - [ ] next ideas: GPU-thread per-draw cost (profile pgraph_gl draw path / shader binding), config file,
-      "\??\" empty-path NtCreateFile (2x at startup), XcDESKeyParity stub, controller rumble.
+      "\??\" empty-path NtCreateFile (2x at startup), XcDESKeyParity stub. (Controller rumble is done:
+      XInputSetState forwards the motor speeds to the host pad, hle/input.cpp.)
 Debug tools: --dump-after N / F12 (all-thread dump), --trace ADDR,... (int3 tracepoints; TRACE_FLOATS=N env
 dumps 16 floats at stack arg N), --profile START,SECS (+ tools/symprof.py: per-function totals and the
 Xbox caller of time spent in system DLLs), --audio-dump FILE, "perf:" log line (fps, write-watch, reports),
