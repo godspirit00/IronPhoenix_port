@@ -465,7 +465,10 @@ static uint32_t effective_address(const CONTEXT *c, const uint8_t *p) {
 struct StubFrame {
     uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax, eflags;
 };
+void ke_interrupt_safe_point(); // kernel/ke.cpp
 extern "C" void __cdecl mmio_site_dispatch(int idx, StubFrame *f) {
+    // an MMIO access is an instruction boundary with no host lock held: let a pending ISR run first
+    ke_interrupt_safe_point();
     PatchSite *site = &g_sites[idx];
     CONTEXT c = {};
     c.Eax = f->eax, c.Ecx = f->ecx, c.Edx = f->edx, c.Ebx = f->ebx;
@@ -548,6 +551,7 @@ static LONG CALLBACK mmio_handler(EXCEPTION_POINTERS *ep) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     CONTEXT *c = ep->ContextRecord;
+    ke_interrupt_safe_point(); // see mmio_site_dispatch
     g_cur_ctx = c;
     uint32_t eip0 = c->Eip;
     if (emulate(c, rg, addr)) {

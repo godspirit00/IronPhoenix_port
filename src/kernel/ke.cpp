@@ -132,13 +132,23 @@ static HANDLE volatile g_dispatch_owner_handle;
 static volatile DWORD g_int_lock_waiter_tid;
 // Interrupt threads currently waiting for the dispatch-lock holder (see ke_interrupt_safe_point).
 static volatile long g_isr_waiting_for_owner;
+static volatile DWORD g_isr_last_irq, g_isr_last_mode, g_isr_last_owner, g_isr_last_tid;
+// Crash diagnostics: the ISR running now (if any) and how it was admitted.
+void ke_isr_crash_info(char *buf, int n) {
+    static const char *modes[] = {"dispatch lock taken", "holder frozen", "holder parked on int lock", "GAVE UP (concurrent)",
+                                  "caller already at DISPATCH+"};
+    snprintf(buf, n, "isr in progress on tid %lu: irq %lu admitted by %s, dispatch owner then tid %lu, now tid %lu, int-lock waiter %lu",
+             g_isr_last_tid, g_isr_last_irq, g_isr_last_mode < 5 ? modes[g_isr_last_mode] : "?", g_isr_last_owner,
+             g_dispatch_owner_tid, g_int_lock_waiter_tid);
+}
 
 // Cooperative interrupt point, called at the start of kernel exports that Xbox code polls in loops
-// (DSound spins on KeQuerySystemTime at DISPATCH_LEVEL until its ISR acknowledges a voice). If an
+// and of every emulated MMIO access (DSound spins at DISPATCH_LEVEL reading the APU FIFO free count
+// while the front end is trapped on a software method only its ISR can complete). If an
 // interrupt is waiting for this thread, park on g_int_lock so it can run the ISR: here the thread is
 // between Xbox instructions and holds no host lock. Freezing rarely caught such a loop in Xbox code
 // under Wine, where these calls spend most of their time in Unix-side code.
-static void ke_interrupt_safe_point() {
+void ke_interrupt_safe_point() {
     if (!g_isr_waiting_for_owner) return;
     DWORD tid = GetCurrentThreadId();
     if (g_dispatch_owner_tid != tid || xthread_current()->Irql > 2) return; // above 2 we hold g_int_lock
@@ -891,7 +901,7 @@ static bool ke_fire_interrupt_ex(uint32_t irq, bool inline_dpcs) {
     // do (DSound voice-off wait), so preempt it: freeze it in Xbox code and run the ISR anyway.
     XThreadBlock *b = xthread_current();
     uint8_t old = b->Irql;
-    bool got_dispatch = false;
+    bool got_dispatch = false, parked = false;
     HANDLE frozen = nullptr;
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
@@ -929,6 +939,7 @@ static bool ke_fire_interrupt_ex(uint32_t irq, bool inline_dpcs) {
             }
             // holder blocked entering g_int_lock (which we hold): it is stopped at a safe point
             if (g_int_lock_waiter_tid && g_int_lock_waiter_tid == g_dispatch_owner_tid) {
+                parked = true;
                 InterlockedIncrement(&g_isr_parked);
                 break;
             }
@@ -953,8 +964,14 @@ static bool ke_fire_interrupt_ex(uint32_t irq, bool inline_dpcs) {
         QueryPerformanceCounter(&t1);
         InterlockedAdd64((volatile LONG64 *)&g_isr_freeze_ticks, t1.QuadPart - t_locked.QuadPart);
     }
+    // for the crash handler: how this ISR got to run, and who held DISPATCH_LEVEL
+    g_isr_last_irq = irq;
+    g_isr_last_mode = old >= 2 ? 4 : got_dispatch ? 0 : frozen ? 1 : parked ? 2 : 3;
+    g_isr_last_owner = g_dispatch_owner_tid;
+    g_isr_last_tid = GetCurrentThreadId();
     b->Irql = (uint8_t)i->Irql;
     ((Isr_t)xptr<void>(i->ServiceRoutine))(xaddr(i), i->ServiceContext);
+    g_isr_last_tid = 0;
     b->Irql = old;
     if (frozen) ResumeThread(frozen);
     if (old <= 2) LeaveCriticalSection(&g_int_lock);

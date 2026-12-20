@@ -15,6 +15,8 @@ void misc_init();
 void debug_init(int dump_after_seconds);
 void debug_add_tracepoints(const char *list);
 void debug_start_profiler(int start_s, int secs);
+void debug_dump_threads(const char *why);
+void ke_isr_crash_info(char *buf, int n);
 void audio_set_dump(const char *path);
 extern "C" void nv2a_set_refresh_rate(int hz);
 extern "C" void nv2a_set_ui_squash(float s);
@@ -60,6 +62,15 @@ static LONG CALLBACK crash_handler(EXCEPTION_POINTERS *ep) {
         bp = (uint32_t *)bp[0];
     }
     logf("  frames: %s", buf);
+    if (mod[0] == 'x') { // in Xbox code: who else was running (first crash only)
+        static volatile long dumped;
+        if (InterlockedExchange(&dumped, 1) == 0) {
+            char info[256];
+            ke_isr_crash_info(info, sizeof info);
+            logf("  %s", info);
+            debug_dump_threads("crash");
+        }
+    }
     log_flush(); // the process may die right after this handler
     inside = false;
     return EXCEPTION_CONTINUE_SEARCH;
