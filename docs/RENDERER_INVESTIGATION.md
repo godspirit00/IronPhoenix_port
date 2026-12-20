@@ -414,5 +414,7 @@ non-blocking (`late`) occlusion reads, all above.
   surface update.
 * `GetWriteWatch` per vertex range per kick epoch is still a measurable share on Warship
   (a write-watch epoch pre-scan was tried and reverted: no gain).
-* Other machines: AMD (Deck/Windows) and Intel drivers are not threaded like NVIDIA's, but the
-  call-count reductions apply to all; needs user logs.
+* Other machines: GTX 1060 / i5-7500 measured on branch `gtx1060`: the CPU (game thread, APU)
+  and GPU fragment cost, not this renderer path, were its limits
+  ([GTX1060_PROGRESS.md](GTX1060_PROGRESS.md)). AMD (Deck/Windows) and Intel performance logs for
+  these renderer changes are still needed.

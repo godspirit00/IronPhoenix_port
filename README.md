@@ -64,12 +64,18 @@ The remaining weak spot is the Castle Entrance pre-spawn overview (~4,500 draws 
 Most renderer optimizations have an environment-variable kill switch for comparison; see
 [docs/RENDERER_INVESTIGATION.md](docs/RENDERER_INVESTIGATION.md#driver-thread-findings-2026-11-21)
 and [docs/PERFORMANCE_STATUS.md](docs/PERFORMANCE_STATUS.md) for benchmark commands.
-GTX 1060, Steam Deck and Intel results for this build are still to be collected.
+
+On a GTX 1060 with a 4-thread i5-7500 (ordinary settings, scale 3, 2026-11-22), every arena averaged
+59.7-60.0 fps after the APU/occlusion-wait CPU fixes, conservative depth, the asynchronous log and
+background shader compiles ([docs/GTX1060_PROGRESS.md](docs/GTX1060_PROGRESS.md)).
+On the Steam Deck under Proton, the in-match crashes and audio-interrupt hitches are fixed
+(2026-12-20: 16 min of Yama Hall fights without a crash, 59.9 fps). Intel GPUs are untested.
 
 Experimental options in the source checkout (ordinary play doesn't need them):
 
 - **Vulkan** (`--renderer vulkan` in a build made with `VULKAN=1`; the nightly zip is OpenGL-only):
-  renders correctly but is slower than OpenGL (~30 fps in Warship) and has no texture replacement yet.
+  renders correctly but is slower than OpenGL (Warship ~40 fps on the GTX 1060 after the occlusion-query
+  fix; OpenGL 60) and has no texture replacement, conservative depth or background shader compiles.
   See [docs/VULKAN_PROGRESS.md](docs/VULKAN_PROGRESS.md).
 - **High-level D3D8 bridges** (`run-hle-up.cmd`, `run-hle.cmd`, `run-hle-resources.cmd`,
   `run-hle-buffers.cmd`): partial replacements of the game's draw/vertex/resource paths, all off by
@@ -88,6 +94,11 @@ Variables that can help on slower machines (Steam Deck):
 | `XB_AUDIO_DSP=0` | Skip the audio DSP programs: much less CPU, no DSP effects such as reverb |
 | `XB_OCCLUSION=exact` | Wait for each occlusion-query result before continuing (old default; `late` is now the default and doesn't stall the renderer) |
 | `XB_VP_WORKERS=N` | Audio voice worker threads (default: half the logical CPUs, at most 4) |
+
+Switches for comparison and troubleshooting (each restores the previous behaviour):
+
+| Variable | Effect |
+|---|---|
 | `XB_NO_CONSERVATIVE_DEPTH=1` | Disable conservative depth (OpenGL: lets the GPU reject hidden pixels early while keeping exact emulated depth; about a third less GPU time in effect-heavy scenes). For comparison or if you see missing geometry |
 | `XB_VIS_WAIT=0` | Restore the game's original busy-wait for occlusion results (the default sleeps until the result arrives, freeing a CPU core) |
 | `XB_SHADER_ASYNC=0` | Compile new shaders on the render thread again. By default a shader the cache doesn't have yet is compiled in the background and the draws that need it are skipped until it is ready (no stall, but an effect can be missing for a fraction of a second the first time it appears) |
@@ -95,6 +106,8 @@ Variables that can help on slower machines (Steam Deck):
 | `XB_VK_QUERY_OUTSIDE_RP=1` | Vulkan: restore upstream occlusion-query handling (each query ends the render pass; slower) |
 | `XB_NO_SHADER_CACHE=1` | Don't load or write the shader disk cache (testing) |
 | `XB_LOG_SYNC=1` | Write log lines on the calling thread, as before (the default hands them to a writer thread, so a slow disk can't stall video or rendering) |
+| `XB_APU_LEVEL_TRAP=1` | Old APU front-end trap interrupt (re-raised as a level; caused duplicate voice notifications and the Steam Deck crash at 0x261118) |
+| `XB_RING=1` | Record APU front-end / DSound voice-slot / ISR events; written to the log on a crash or `--dump-after` |
 
 GTX 1060 / 4-thread CPU results and diagnostics (`XB_GPU_PROFILE=1`, `XB_CONSERVATIVE_VERIFY=1`,
 `XB_PROFILE_APU_ONLY=1`, `XB_PROFILE_VP_ONLY=1`): see [docs/GTX1060_PROGRESS.md](docs/GTX1060_PROGRESS.md).
@@ -115,6 +128,9 @@ Audio A/B test switches (for reporting sound problems):
 
 Add `ironphoenix.exe` to Steam as a non-Steam game and force a Proton version in its Compatibility
 settings. Environment variables go in the launch options, e.g. `XB_AUDIO_DSP=0 %command% --scale 2`.
+The crashes a few minutes into a match and the 50-150 ms hitches in Game Mode (APU interrupt delivery
+under Wine) are fixed on this branch; if a crash still happens, send `ironphoenix.log` (run with
+`XB_RING=1` for extra detail).
 
 ## Controls
 
