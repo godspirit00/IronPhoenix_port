@@ -1,5 +1,12 @@
 # Fast NV2A path — plan (2026-11-14)
 
+> **Status (2026-11-21):** the `fastpath` branch is merged into `main`. The biggest win turned out
+> to be NVIDIA driver-thread syncs rather than our own per-draw code; WP-A's bulk handlers, WP-B's
+> state shadowing and buffer-binding caches, WP-C's texture-state shadow and WP-D's uniform caching
+> landed with kill switches. Results (all 14 arenas 59-60 fps on the RTX 2070) and the remaining
+> work are in [RENDERER_INVESTIGATION.md](RENDERER_INVESTIGATION.md#driver-thread-findings-2026-11-21).
+> The `--bench` mode of WP-E was not built; `tools/perf_run.py` / `tools/perf_maps.py` took its place.
+
 Goal: high frame rates in heavy maps on every machine the user plays on, without changing what
 is rendered. The game's own D3D8 library keeps running; we rewrite the hot path below it.
 D3D8 HLE is revisited only after this work is measured.

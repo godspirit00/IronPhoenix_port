@@ -1,5 +1,9 @@
 # Host texture-state ownership checkpoint (2026-11-15)
 
+> **Later status (2026-11-21):** the texture-state shadow is on by default and also covers lazy
+> `glActiveTexture`. Broad firm-60 on the RTX 2070 was reached later; see
+> [RENDERER_INVESTIGATION.md](RENDERER_INVESTIGATION.md#driver-thread-findings-2026-11-21).
+
 The next bounded state step caches actual OpenGL texture-stage bindings and
 per-object anisotropy. It does not replace the SDK general-state helper or
 implement complete native D3D8 draw snapshots. Texture RAM dirtiness, palette

@@ -1,5 +1,9 @@
 # Vulkan implementation checkpoint
 
+> **Status (2026-11-21):** still experimental and slower than OpenGL: ~30 fps in Night Demon
+> Warship's heavy phase, where OpenGL now holds 59-60. Texture replacement and render-target alias
+> parking are still OpenGL-only. The ordinary build and the nightly release are OpenGL-only.
+
 User authorized switching to Vulkan after the OpenGL optimization passes.
 Follow-up (2026-11-15): the reported sustained slowdown relative to GL has been
 reproduced. See [RENDERER_INVESTIGATION.md](RENDERER_INVESTIGATION.md) for the
