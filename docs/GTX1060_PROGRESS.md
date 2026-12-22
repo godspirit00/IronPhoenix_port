@@ -94,7 +94,8 @@ without a 1 ms timed wait): 59.64 vs 59.23 average, within run-to-run variation.
 * Screenshots (`--shots`) stall the game ~0.5-1 s each at scale 3. Most hitches over 200 ms
   in the first matrix followed a screenshot. `perf_maps.py --shots N` now sets the interval.
 * The Yama Hall route did not reach `se06` in the first ordinary-settings matrix.
-* First visits to a map compile shaders synchronously on the renderer (30-330 ms each).
+* First visits to a map compiled shaders synchronously on the renderer (30-330 ms each); they
+  now compile in the background (see below).
 
 ## Arena matrix (`perf_maps.py --ordinary`, scale 3, 60 Hz, window 115-155 s)
 
@@ -256,6 +257,12 @@ loads nor writes the cache, so experiments never store shaders under ordinary ke
   1500 times a second, ~4% of the thread's busy samples) now runs only when voice isolation is
   on, its only reader in this port. A real DSP reduction needs predecoding or a JIT; APU
   utilization is ~0.58 at full real-time rate here, so it is not limiting.
+
+## Later on this branch: Steam Deck fixes (2026-12-19/20)
+
+Three Proton crash/hitch fixes (voice-worker spurious wakeup, ISR delivery at MMIO safe points,
+edge-triggered APU front-end trap interrupt) are recorded in [PROGRESS.md](../PROGRESS.md). On this
+machine each left Yama Hall at 60.0 fps (worst gap 17.7 ms after the last one).
 
 ## Open issues
 

@@ -37,43 +37,6 @@ The first launch compiles and caches GPU shaders (`shaders\`), so the boot logos
 
 ## Command-line options
 
-The source checkout also contains an opt-in high-level `DrawVerticesUP` bridge:
-launch `run-hle-up.cmd` to try it on OpenGL. This is an experimental hybrid
-frontend, with state and resource handling still using the existing path.
-See [prototype coverage and validation](docs/HLE_D3D8_PROGRESS.md).
-
-`run-hle.cmd` additionally enables the indexed-draw bridge, covering the direct
-indexed API used heavily in Buddha Cave. Both bridges are experimental and still
-share the existing state/resource frontend. See
-[indexed coverage and measurements](docs/HLE_INDEXED_PROGRESS.md).
-
-`run-hle-resources.cmd` additionally tests resource identity tracking and native
-vertex-input state preparation. It has not demonstrated a speedup; the existing
-HLE launchers keep this mode off. See [resource-state progress](docs/HLE_RESOURCE_PROGRESS.md).
-
-`run-hle-buffers.cmd` adds experimental OpenGL-owned vertex-range buffers and
-per-draw content checks. It has passed a full Buddha Cave GPU-readback run but
-does not establish a speedup or firm 60 fps. Existing HLE launchers keep buffers
-off. See [buffer ownership progress](docs/HLE_BUFFER_PROGRESS.md).
-
-The latest buffer build fixes severe cache thrashing reported on Yama Hall and
-Summoning Altar. All 14 available arena scenes have now been exercised, including
-an 11-map continuous session. Firm 60 remains unfinished; see the exact coverage,
-remaining dips, and reusable regression tools in
-[multi-map progress](docs/MULTIMAP_PROGRESS.md).
-
-OpenGL now caches texture-stage bindings and anisotropy in ordinary play and
-the HLE launchers. All-map driver-state checks pass; the ordinary Castle test
-held 59--60 fps with fewer driver calls. Set `XB_NO_FAST_TEXTURE_STATE=1` to
-restore the previous binding/anisotropy calls for comparison. Broad firm-60
-performance remains unfinished. See [texture-state progress](docs/TEXTURE_STATE_PROGRESS.md).
-
-Experimental Vulkan builds support `--renderer vulkan` (OpenGL remains available
-with `--renderer opengl`). In this source checkout, `run-vulkan.cmd` launches the
-Vulkan build with the extracted game at 3x scale and 60 Hz. See
-[Vulkan integration status](docs/VULKAN_PROGRESS.md) for build instructions,
-measurements, device requirements and remaining feature gaps.
-
 | Option | Description |
 |---|---|
 | `--game DIR` | Game files directory (default: `game` next to the exe) |
@@ -82,24 +45,60 @@ measurements, device requirements and remaining feature gaps.
 | `--aspect 16:9\|4:3` | Output aspect ratio (default 16:9) |
 | `--stretch-ui` | In widescreen, keep the original stretched 2D UI |
 | `--fullscreen` | Start in fullscreen (toggle with Alt+Enter or F11) |
+| `--renderer opengl\|vulkan` | Renderer (default OpenGL; Vulkan only in builds made with `VULKAN=1`, see below) |
+| `--mouse-sensitivity X` | Mouse-look speed (default 1, range 0.05 to 10) |
+| `--no-mouse-capture` | Never capture the mouse pointer |
 | `--hz N` | Emulated vblank rate (default 60; e.g. 120 for higher fps) |
 | `--novsync` | Disable vsync pacing |
 | `-vk`, `-vf` | Verbose kernel / file-access logging |
 
-Developer options (`--trace`, `--profile`, `--input`, `--audio-dump`, `--shot-every`, `--dump-after`,
-`XB_*` environment variables) are documented in [PROGRESS.md](PROGRESS.md).
+Developer options (`--trace`, `--profile`, `--input`, `--input-only`, `--audio-dump`, `--shot-every`,
+`--dump-after`, `XB_*` environment variables) are documented in [PROGRESS.md](PROGRESS.md).
 
-Performance testing and current optimization status are recorded in
-[docs/PERFORMANCE_STATUS.md](docs/PERFORMANCE_STATUS.md), including repeatable
-benchmark commands and switches for comparing the original rendering paths.
+## Performance status
 
-Environment variables that can help on slower machines (Steam Deck):
+On the RTX 2070 development machine (OpenGL, scale 3, 2026-11-21), Night Demon Warship's heavy deck
+phase holds 59-60 fps with ordinary settings (was 26-34), and two full 14-arena matrices held 59-60
+in every arena.
+The remaining weak spot is the Castle Entrance pre-spawn overview (~4,500 draws per frame, 53-56 fps).
+Most renderer optimizations have an environment-variable kill switch for comparison; see
+[docs/RENDERER_INVESTIGATION.md](docs/RENDERER_INVESTIGATION.md#driver-thread-findings-2026-11-21)
+and [docs/PERFORMANCE_STATUS.md](docs/PERFORMANCE_STATUS.md) for benchmark commands.
+
+On a GTX 1060 with a 4-thread i5-7500 (ordinary settings, scale 3, 2026-11-22), every arena averaged
+59.7-60.0 fps after the APU/occlusion-wait CPU fixes, conservative depth, the asynchronous log and
+background shader compiles ([docs/GTX1060_PROGRESS.md](docs/GTX1060_PROGRESS.md)).
+On the Steam Deck under Proton, the in-match crashes and audio-interrupt hitches are fixed
+(2026-12-20: 16 min of Yama Hall fights without a crash, 59.9 fps). Intel GPUs are untested.
+
+Experimental options in the source checkout (ordinary play doesn't need them):
+
+- **Vulkan** (`--renderer vulkan` in a build made with `VULKAN=1`; the nightly zip is OpenGL-only):
+  renders correctly but is slower than OpenGL (Warship ~40 fps on the GTX 1060 after the occlusion-query
+  fix; OpenGL 60) and has no texture replacement, conservative depth or background shader compiles.
+  See [docs/VULKAN_PROGRESS.md](docs/VULKAN_PROGRESS.md).
+- **High-level D3D8 bridges** (`run-hle-up.cmd`, `run-hle.cmd`, `run-hle-resources.cmd`,
+  `run-hle-buffers.cmd`): partial replacements of the game's draw/vertex/resource paths, all off by
+  default and with no established speedup. See [HLE D3D8](docs/HLE_D3D8_PROGRESS.md),
+  [indexed](docs/HLE_INDEXED_PROGRESS.md), [resources](docs/HLE_RESOURCE_PROGRESS.md),
+  [buffers](docs/HLE_BUFFER_PROGRESS.md) and [multi-map regression tests](docs/MULTIMAP_PROGRESS.md).
+- Texture-state caching is on by default; `XB_NO_FAST_TEXTURE_STATE=1` restores the previous calls
+  ([details](docs/TEXTURE_STATE_PROGRESS.md)).
+
+## Environment variables
+
+Variables that can help on slower machines (Steam Deck):
 
 | Variable | Effect |
 |---|---|
 | `XB_AUDIO_DSP=0` | Skip the audio DSP programs: much less CPU, no DSP effects such as reverb |
 | `XB_OCCLUSION=exact` | Wait for each occlusion-query result before continuing (old default; `late` is now the default and doesn't stall the renderer) |
 | `XB_VP_WORKERS=N` | Audio voice worker threads (default: half the logical CPUs, at most 4) |
+
+Switches for comparison and troubleshooting (each restores the previous behaviour):
+
+| Variable | Effect |
+|---|---|
 | `XB_NO_CONSERVATIVE_DEPTH=1` | Disable conservative depth (OpenGL: lets the GPU reject hidden pixels early while keeping exact emulated depth; about a third less GPU time in effect-heavy scenes). For comparison or if you see missing geometry |
 | `XB_VIS_WAIT=0` | Restore the game's original busy-wait for occlusion results (the default sleeps until the result arrives, freeing a CPU core) |
 | `XB_SHADER_ASYNC=0` | Compile new shaders on the render thread again. By default a shader the cache doesn't have yet is compiled in the background and the draws that need it are skipped until it is ready (no stall, but an effect can be missing for a fraction of a second the first time it appears) |
@@ -107,6 +106,8 @@ Environment variables that can help on slower machines (Steam Deck):
 | `XB_VK_QUERY_OUTSIDE_RP=1` | Vulkan: restore upstream occlusion-query handling (each query ends the render pass; slower) |
 | `XB_NO_SHADER_CACHE=1` | Don't load or write the shader disk cache (testing) |
 | `XB_LOG_SYNC=1` | Write log lines on the calling thread, as before (the default hands them to a writer thread, so a slow disk can't stall video or rendering) |
+| `XB_APU_LEVEL_TRAP=1` | Old APU front-end trap interrupt (re-raised as a level; caused duplicate voice notifications and the Steam Deck crash at 0x261118) |
+| `XB_RING=1` | Record APU front-end / DSound voice-slot / ISR events; written to the log on a crash or `--dump-after` |
 
 GTX 1060 / 4-thread CPU results and diagnostics (`XB_GPU_PROFILE=1`, `XB_CONSERVATIVE_VERIFY=1`,
 `XB_PROFILE_APU_ONLY=1`, `XB_PROFILE_VP_ONLY=1`): see [docs/GTX1060_PROGRESS.md](docs/GTX1060_PROGRESS.md).
@@ -127,6 +128,9 @@ Audio A/B test switches (for reporting sound problems):
 
 Add `ironphoenix.exe` to Steam as a non-Steam game and force a Proton version in its Compatibility
 settings. Environment variables go in the launch options, e.g. `XB_AUDIO_DSP=0 %command% --scale 2`.
+The crashes a few minutes into a match and the 50-150 ms hitches in Game Mode (APU interrupt delivery
+under Wine) are fixed on this branch; if a crash still happens, send `ironphoenix.log` (run with
+`XB_RING=1` for extra detail).
 
 ## Controls
 
@@ -169,7 +173,7 @@ Textures are identified by a hash of their data. To replace one:
 3. Run normally (without `XB_TEX_DUMP`). The log reports `texture replacement: N file(s)`.
 
 Replacements may have any size up to 8× the original and any aspect ratio. They are rescaled to fit
-the original texture slot.
+the original texture slot. Texture replacement works with the OpenGL renderer only.
 
 ### 16:9 menu background
 

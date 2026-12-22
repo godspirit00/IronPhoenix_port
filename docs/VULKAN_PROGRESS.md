@@ -1,5 +1,12 @@
 # Vulkan implementation checkpoint
 
+> **Status (2026-11-22):** still experimental and slower than OpenGL. On the GTX 1060, occlusion
+> queries now stay inside the render pass (`XB_VK_QUERY_OUTSIDE_RP=1` = upstream): Warship 33 -> 40 fps
+> (OpenGL 60); every submit still waits for the GPU. Details in
+> [GTX1060_PROGRESS.md](GTX1060_PROGRESS.md#vulkan-on-this-machine-2026-11-22). Texture replacement,
+> render-target alias parking, conservative depth and background shader compiles are OpenGL-only.
+> The ordinary build and the nightly release are OpenGL-only.
+
 User authorized switching to Vulkan after the OpenGL optimization passes.
 Follow-up (2026-11-15): the reported sustained slowdown relative to GL has been
 reproduced. See [RENDERER_INVESTIGATION.md](RENDERER_INVESTIGATION.md) for the

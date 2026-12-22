@@ -1,7 +1,45 @@
 # Iron Phoenix native PC port — progress log
 
 ## Goal
-Firm-60 progress (2026-11-21, branch fastpath; details and numbers in
+Run Iron Phoenix (Xbox, XDK 5849, internal name "XBlade", title id 0x53410003) as a native
+Windows game with modern rendering (high res / widescreen / high fps).
+
+## Current status (branch `gtx1060`, 2026-12-20)
+Steam Deck (Proton, SteamOS) crash/hitch fixes, 2026-12-19/20 (Deck numbers: scripted Yama Hall fights,
+Game Mode; Windows GTX 1060 Yama Hall unchanged at 60.0 fps after each change):
+* `vp.c voice_work_dispatch` waited once on `work_finished` and asserted all workers were done;
+  condition waits return spuriously (far more often under Wine) -> abort (exit 3). Now loops on
+  `workers_pending`.
+* ISR delivery (ke.cpp): a dispatch-lock holder blocked entering `g_int_lock`, or polling
+  KeQuerySystemTime / the stall exports, now counts as stopped at a safe point (it parks on
+  `g_int_lock` while an ISR waits). Every emulated MMIO access (patched-site stub and first-fault
+  handler, cpu/mmio.cpp `ke_interrupt_safe_point`) is a safe point too: DSound spins at DISPATCH_LEVEL
+  reading the APU FIFO free count, and under Wine that loop sits in host MMIO code where freezes
+  rarely landed (ISR wait 12.3 -> 0.2 ms; 50-150 ms hitches gone; concurrent-ISR fallbacks 117 in
+  5 min -> 2 in 12 min). "isr" stats line has a "parked" count; failed freeze points are logged (capped).
+* Crash at 0x261118 (DSound ISR, NULL voice slot): apu.c `update_irq` re-derived FETINTSTS from
+  FECTL on every call, so the front-end trap interrupt acted as a level; the ISR's ISTS ack while
+  still trapped re-raised it and the same idle voice was notified twice, the second time after
+  DSound had freed the slot (also: HALTED was mistaken for TRAPPED). FETINTSTS is now raised once in
+  `fe_method` when SE2FE_IDLE_VOICE traps; `XB_APU_LEVEL_TRAP=1` = old. Deck: old crashed after
+  ~90 s, new ran 16 min with 0 of 18 notifications repeated, 59.9 fps.
+* Diagnostics: `XB_RING=1` event ring (APU FE trap reads/writes, PIO methods, idle-voice reports,
+  ISR entry/exit, detours on DSound's voice-slot free / stop timeout / idle notify / stop
+  completion), written by the crash handler and `--dump-after`. A crash in Xbox code also logs how
+  the running ISR was admitted (`ke_isr_crash_info`) and dumps all threads.
+
+GTX 1060 / i5-7500 pass (2026-11-21/22, [docs/GTX1060_PROGRESS.md](docs/GTX1060_PROGRESS.md)): the
+4-thread CPU, not the renderer, was the limit (game thread spinning on occlusion results, APU at
+real-time limit). Fixed: SSE2 float conversion and libsamplerate `lrint`, HRTF history buffer, DSP
+interpreter fast paths, occlusion wait instead of spin (`XB_VIS_WAIT=0` = old), conservative depth
+for emulated `gl_FragDepth` (`XB_NO_CONSERVATIVE_DEPTH=1`), asynchronous log (`XB_LOG_SYNC=1`),
+background shader compiles (`XB_SHADER_ASYNC=0`), Vulkan occlusion queries inside the render pass
+(`XB_VK_QUERY_OUTSIDE_RP=1`). New `frames:` log line (exact flips, worst gap) and
+`perf_maps.py --ordinary` (HLE bridges off). Matrix 4: all 14 arenas 59.74-60.03 fps mean, two
+2 s intervals below 58 in total. Vulkan: Warship 33 -> 40 fps (blocking submits remain). Intel untested.
+
+## Status at the start of this branch (`main`, 2026-11-21)
+Firm-60 progress (the `fastpath` work, now on `main`; details and numbers in
 [docs/RENDERER_INVESTIGATION.md](docs/RENDERER_INVESTIGATION.md#driver-thread-findings-2026-11-21)):
 the OpenGL renderer thread was waiting on NVIDIA's threaded-driver worker; any call needing a
 reply (glGenQueries, glMultiDrawArrays, glFinish, glFenceSync, query reads) absorbed the backlog,
@@ -17,6 +55,10 @@ Steam Deck fixes branch merged (SteamOS crash/hang, ISR, audio). Each change has
 (see the doc). Vulkan unchanged (~30 fps on Warship). Tried and reverted: unlocking pfifo during
 report reads, write-watch epoch pre-scan (no gain). GTX 1060 / Deck / Intel untested - next step
 is a build for the user to run there (`XB_GL_CALL_PROFILE=1` logs help attribute driver cost).
+Open: Castle Entrance pre-spawn overview (53-56 fps, ~4,500 draws/frame); Vulkan per-submit waits;
+results on the other target machines.
+
+## Checkpoint history (newest first)
 
 Firm-60 diagnosis (2026-11-21): the busiest OpenGL scenes saturate the serial
 graphics worker. Night Demon Warship's heavy frames took about 30 ms with
@@ -96,9 +138,6 @@ builds and runs a full scripted match on RTX 2070. Reproduction, measurements,
 remaining feature gaps and next steps are in [docs/VULKAN_PROGRESS.md](docs/VULKAN_PROGRESS.md).
 The 60 fps performance goal remains unmet; retain the OpenGL fallback.
 
-Run Iron Phoenix (Xbox, XDK 5849, internal name "XBlade", title id 0x53410003) as a native
-Windows game with modern rendering (high res / widescreen / high fps).
-
 ## Architecture (decided 2026-10-11)
 Xbox code is 32-bit x86 -> it runs natively, no CPU emulation.
 - `build/ironphoenix.exe` = 32-bit exe, image base 0x10000. `src/reserve.S` + section merging
@@ -147,7 +186,8 @@ Audio (later): DSound pokes APU MMIO 0xFE820000 directly -> HLE DSound (or LLE v
   on every push to main). Generated files (symbols.gen.h, ktable.gen.cpp, fs_sites.gen.inc) are committed
   because CI has no game XBE.
 - Run: `cd build && ./ironphoenix.exe --game ../extracted --save ./save [--scale N] [--aspect 16:9|4:3]
-  [--stretch-ui] [--hz N] [--fullscreen] [--novsync] [-vk] [-vf]`
+  [--stretch-ui] [--hz N] [--fullscreen] [--novsync] [--renderer opengl|vulkan] [--mouse-sensitivity X]
+  [--no-mouse-capture] [-vk] [-vf]`
   (-vk kernel log, -vf file log) -> build/ironphoenix.log
 - Python: capstone installed (pip --user -i https://pypi.org/simple)
 - NOTE: bash heredocs in this environment eat backslashes; write C files with the Write tool.
@@ -440,7 +480,8 @@ NOTE: python open() defaults to GBK here - always pass encoding='utf-8'.
       * SteamOS perf (Deck, DSP off, scale 1): median 27 fps, GPU thread ~75% busy (PUSHER ~1.5 s / 2 s), write-watch
         sync 120-235 ms / 2 s (Wine emulates write watches), APU utilization 0.2-0.3 with the DSP off.
 - [ ] next ideas: GPU-thread per-draw cost (profile pgraph_gl draw path / shader binding), config file,
-      "\??\" empty-path NtCreateFile (2x at startup), XcDESKeyParity stub, controller rumble.
+      "\??\" empty-path NtCreateFile (2x at startup), XcDESKeyParity stub. (Controller rumble is done:
+      XInputSetState forwards the motor speeds to the host pad, hle/input.cpp.)
 Debug tools: --dump-after N / F12 (all-thread dump), --trace ADDR,... (int3 tracepoints; TRACE_FLOATS=N env
 dumps 16 floats at stack arg N), --profile START,SECS (+ tools/symprof.py: per-function totals and the
 Xbox caller of time spent in system DLLs), --audio-dump FILE, "perf:" log line (fps, write-watch, reports),
